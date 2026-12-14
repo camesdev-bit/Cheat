@@ -1,0 +1,726 @@
+name: Build Ibis Cheat APK
+
+# Taruh file ini di repo kamu di: .github/workflows/build.yml
+# Lalu buka tab Actions -> "Build Ibis Cheat APK" -> Run workflow
+# Hasil APK ada di bagian "Artifacts" setelah build selesai.
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      # ------------------------------------------------------------
+      # 1. File konfigurasi Gradle
+      # ------------------------------------------------------------
+      - name: Generate Gradle config
+        shell: bash
+        run: |
+          mkdir -p ibis-cheat/app/src/main/java/com/ibischeat/app
+          mkdir -p ibis-cheat/app/src/main/res/drawable
+          cd ibis-cheat
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "IbisCheat"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.ibischeat.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.ibischeat.app"
+                  minSdk = 24
+                  targetSdk = 33
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+
+      # ------------------------------------------------------------
+      # 2. Manifest + ikon
+      # ------------------------------------------------------------
+      - name: Generate manifest and icon
+        shell: bash
+        run: |
+          cd ibis-cheat/app/src/main
+
+          cat > AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="Ibis Cheat"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > res/drawable/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#E53935"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+              <path
+                  android:fillColor="#E53935"
+                  android:pathData="M54,40 A14,14 0 1,1 53.99,40 Z" />
+          </vector>
+          EOF
+
+      # ------------------------------------------------------------
+      # 3. Kode aplikasi: layar utama
+      # ------------------------------------------------------------
+      - name: Generate MainActivity.kt
+        shell: bash
+        run: |
+          cat > ibis-cheat/app/src/main/java/com/ibischeat/app/MainActivity.kt <<'EOF'
+          package com.ibischeat.app
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.io.File
+
+          class MainActivity : Activity() {
+
+              private val reqPick = 101
+              private val reqNotif = 102
+
+              private lateinit var preview: ImageView
+              private lateinit var status: TextView
+              private lateinit var label: TextView
+              private lateinit var seek: SeekBar
+              private val prefs by lazy { getSharedPreferences("ibis", MODE_PRIVATE) }
+
+              private fun imageFile() = File(filesDir, "overlay_image")
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(28), dp(20), dp(28))
+                  }
+
+                  fun add(v: View, h: Int = ViewGroup.LayoutParams.WRAP_CONTENT, top: Int = 12) {
+                      root.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h).apply {
+                          topMargin = dp(top)
+                      })
+                  }
+
+                  add(TextView(this).apply {
+                      text = "Ibis Cheat"
+                      textSize = 30f
+                      typeface = Typeface.DEFAULT_BOLD
+                      setTextColor(Color.parseColor("#E53935"))
+                  }, top = 0)
+
+                  add(TextView(this).apply {
+                      text = "Tampilkan gambar referensi transparan di atas Ibis Paint untuk dijiplak."
+                      textSize = 14f
+                      setTextColor(Color.DKGRAY)
+                  }, top = 4)
+
+                  status = TextView(this).apply { textSize = 15f; typeface = Typeface.DEFAULT_BOLD }
+                  add(status)
+
+                  preview = ImageView(this).apply {
+                      scaleType = ImageView.ScaleType.FIT_CENTER
+                      setBackgroundColor(Color.parseColor("#EEEEEE"))
+                  }
+                  add(preview, dp(200))
+
+                  add(Button(this).apply {
+                      text = "Pilih Gambar"
+                      setOnClickListener { pickImage() }
+                  })
+
+                  label = TextView(this).apply { textSize = 15f; setTextColor(Color.BLACK) }
+                  add(label, top = 20)
+
+                  seek = SeekBar(this).apply {
+                      max = 80
+                      progress = prefs.getInt("opacity", 30).coerceIn(0, 80)
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                              updateLabel(p)
+                              prefs.edit().putInt("opacity", p).apply()
+                              OverlayService.instance?.setOpacity(p)
+                          }
+                          override fun onStartTrackingTouch(s: SeekBar?) {}
+                          override fun onStopTrackingTouch(s: SeekBar?) {}
+                      })
+                  }
+                  add(seek, top = 4)
+                  updateLabel(seek.progress)
+
+                  add(Button(this).apply {
+                      text = "Mulai Overlay"
+                      setOnClickListener { startOverlay() }
+                  }, top = 20)
+
+                  add(Button(this).apply {
+                      text = "Stop Overlay"
+                      setOnClickListener {
+                          stopService(Intent(this@MainActivity, OverlayService::class.java))
+                          Toast.makeText(this@MainActivity, "Overlay dimatikan", Toast.LENGTH_SHORT).show()
+                          root.postDelayed({ refreshStatus() }, 300)
+                      }
+                  })
+
+                  add(TextView(this).apply {
+                      text = "Cara pakai:\n" +
+                          "1. Pilih gambar, atur opacity, tekan Mulai Overlay.\n" +
+                          "2. Buka Ibis Paint. Gambar muncul transparan di atasnya.\n\n" +
+                          "Tombol bar kecil yang melayang:\n" +
+                          "• ⠿  tahan dan geser untuk memindahkan bar\n" +
+                          "• 🔒  gambar tembus sentuhan, kamu bisa menggambar di Ibis Paint\n" +
+                          "• ✋  mode atur gambar: 1 jari geser, 2 jari zoom\n" +
+                          "• − / +  kurangi / tambah opacity\n" +
+                          "• ✕  tutup overlay\n\n" +
+                          "Catatan: opacity maksimal 80%, batas Android 12+ supaya sentuhan tetap tembus ke aplikasi di bawahnya. 0% = tidak terlihat."
+                      textSize = 13f
+                      setTextColor(Color.DKGRAY)
+                  }, top = 24)
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+
+                  if (imageFile().exists()) showPreview()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  seek.progress = prefs.getInt("opacity", 30).coerceIn(0, 80)
+                  refreshStatus()
+              }
+
+              private fun refreshStatus() {
+                  val on = OverlayService.instance != null
+                  status.text = if (on) "Status: overlay AKTIF" else "Status: overlay mati"
+                  status.setTextColor(if (on) Color.parseColor("#2E7D32") else Color.GRAY)
+              }
+
+              private fun updateLabel(p: Int) {
+                  label.text = "Opacity: $p%  (0% = tidak terlihat)"
+              }
+
+              private fun showPreview() {
+                  preview.setImageBitmap(decodeSampled(imageFile().absolutePath, 600))
+              }
+
+              private fun pickImage() {
+                  val i = Intent(Intent.ACTION_GET_CONTENT).apply {
+                      type = "image/*"
+                      addCategory(Intent.CATEGORY_OPENABLE)
+                  }
+                  startActivityForResult(Intent.createChooser(i, "Pilih gambar"), reqPick)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqPick && resultCode == RESULT_OK) {
+                      val uri: Uri = data?.data ?: return
+                      try {
+                          contentResolver.openInputStream(uri)?.use { input ->
+                              imageFile().outputStream().use { out -> input.copyTo(out) }
+                          }
+                          showPreview()
+                          OverlayService.instance?.showOverlay()
+                      } catch (e: Exception) {
+                          Toast.makeText(this, "Gagal membaca gambar", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+              }
+
+              private fun startOverlay() {
+                  if (!imageFile().exists()) {
+                      Toast.makeText(this, "Pilih gambar dulu", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Izinkan \"Tampil di atas aplikasi lain\" lalu kembali ke sini", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), reqNotif)
+                  }
+                  val i = Intent(this, OverlayService::class.java)
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                  Toast.makeText(this, "Overlay aktif! Buka Ibis Paint.", Toast.LENGTH_SHORT).show()
+                  status.postDelayed({ refreshStatus() }, 500)
+              }
+          }
+          EOF
+
+      # ------------------------------------------------------------
+      # 4. Kode aplikasi: service overlay
+      # ------------------------------------------------------------
+      - name: Generate OverlayService.kt
+        shell: bash
+        run: |
+          cat > ibis-cheat/app/src/main/java/com/ibischeat/app/OverlayService.kt <<'EOF'
+          package com.ibischeat.app
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Matrix
+          import android.graphics.Paint
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.media.ExifInterface
+          import android.os.Build
+          import android.os.IBinder
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.ScaleGestureDetector
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.io.File
+
+          fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+          /** Decode gambar dengan ukuran dibatasi + koreksi rotasi EXIF. */
+          fun decodeSampled(path: String, maxSize: Int): Bitmap? {
+              val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              BitmapFactory.decodeFile(path, bounds)
+              if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+              var sample = 1
+              while (bounds.outWidth / sample > maxSize || bounds.outHeight / sample > maxSize) sample *= 2
+              val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+              val bmp = BitmapFactory.decodeFile(path, opts) ?: return null
+              val deg = try {
+                  when (ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                      else -> 0f
+                  }
+              } catch (e: Exception) {
+                  0f
+              }
+              if (deg == 0f) return bmp
+              val m = Matrix().apply { postRotate(deg) }
+              return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+          }
+
+          /** View yang menggambar bitmap; bisa digeser (1 jari) dan di-zoom (2 jari). */
+          class OverlayImageView(ctx: Context, private val bmp: Bitmap) : View(ctx) {
+              private val imgMatrix = Matrix()
+              private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+              private var fitted = false
+              private var lastX = 0f
+              private var lastY = 0f
+
+              private val scaleDetector = ScaleGestureDetector(ctx,
+                  object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                      override fun onScale(d: ScaleGestureDetector): Boolean {
+                          imgMatrix.postScale(d.scaleFactor, d.scaleFactor, d.focusX, d.focusY)
+                          invalidate()
+                          return true
+                      }
+                  })
+
+              override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                  super.onSizeChanged(w, h, oldw, oldh)
+                  if (!fitted && w > 0 && h > 0) {
+                      val s = minOf(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
+                      imgMatrix.setScale(s, s)
+                      imgMatrix.postTranslate((w - bmp.width * s) / 2f, (h - bmp.height * s) / 2f)
+                      fitted = true
+                  }
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  canvas.drawBitmap(bmp, imgMatrix, paint)
+              }
+
+              private fun centroid(e: MotionEvent, skip: Int): FloatArray {
+                  var sx = 0f
+                  var sy = 0f
+                  var n = 0
+                  for (i in 0 until e.pointerCount) {
+                      if (i == skip) continue
+                      sx += e.getX(i)
+                      sy += e.getY(i)
+                      n++
+                  }
+                  if (n == 0) return floatArrayOf(lastX, lastY)
+                  return floatArrayOf(sx / n, sy / n)
+              }
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  scaleDetector.onTouchEvent(e)
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                          val c = centroid(e, -1)
+                          lastX = c[0]
+                          lastY = c[1]
+                      }
+                      MotionEvent.ACTION_POINTER_UP -> {
+                          val c = centroid(e, e.actionIndex)
+                          lastX = c[0]
+                          lastY = c[1]
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          val c = centroid(e, -1)
+                          imgMatrix.postTranslate(c[0] - lastX, c[1] - lastY)
+                          lastX = c[0]
+                          lastY = c[1]
+                          invalidate()
+                      }
+                  }
+                  return true
+              }
+          }
+
+          class OverlayService : Service() {
+
+              companion object {
+                  @Volatile
+                  var instance: OverlayService? = null
+                  private const val CHANNEL = "ibis_cheat"
+              }
+
+              private lateinit var wm: WindowManager
+              private var imageView: OverlayImageView? = null
+              private var imageParams: WindowManager.LayoutParams? = null
+              private var bar: LinearLayout? = null
+              private var barParams: WindowManager.LayoutParams? = null
+              private var lockBtn: TextView? = null
+              private var pctText: TextView? = null
+              private var locked = true
+              private var opacity = 30
+              private val prefs by lazy { getSharedPreferences("ibis", MODE_PRIVATE) }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  instance = this
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  opacity = prefs.getInt("opacity", 30).coerceIn(0, 80)
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  startForeground(1, buildNotification())
+                  if (imageView == null) showOverlay()
+                  return START_NOT_STICKY
+              }
+
+              override fun onDestroy() {
+                  removeOverlay()
+                  instance = null
+                  super.onDestroy()
+              }
+
+              private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+              private fun buildNotification(): Notification {
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                      nm.createNotificationChannel(
+                          NotificationChannel(CHANNEL, "Ibis Cheat", NotificationManager.IMPORTANCE_LOW)
+                      )
+                  }
+                  val pi = PendingIntent.getActivity(
+                      this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
+                  else Notification.Builder(this)
+                  return b.setContentTitle("Ibis Cheat aktif")
+                      .setContentText("Ketuk untuk membuka pengaturan")
+                      .setSmallIcon(android.R.drawable.ic_menu_gallery)
+                      .setContentIntent(pi)
+                      .setOngoing(true)
+                      .build()
+              }
+
+              @Suppress("DEPRECATION")
+              private fun overlayType(): Int =
+                  if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                  else WindowManager.LayoutParams.TYPE_PHONE
+
+              private fun imageFlags(lock: Boolean): Int {
+                  var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                  if (lock) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  return f
+              }
+
+              fun showOverlay() {
+                  removeOverlay()
+                  if (!Settings.canDrawOverlays(this)) {
+                      toast("Izin overlay belum diberikan")
+                      stopSelf()
+                      return
+                  }
+                  val bmp = decodeSampled(File(filesDir, "overlay_image").absolutePath, 2048)
+                  if (bmp == null) {
+                      toast("Gambar tidak bisa dibuka")
+                      stopSelf()
+                      return
+                  }
+                  val mp = WindowManager.LayoutParams.MATCH_PARENT
+                  val iv = OverlayImageView(this, bmp)
+                  val p = WindowManager.LayoutParams(mp, mp, overlayType(), imageFlags(locked), PixelFormat.TRANSLUCENT)
+                  p.alpha = opacity / 100f
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      p.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  wm.addView(iv, p)
+                  imageView = iv
+                  imageParams = p
+                  addBar()
+              }
+
+              private fun removeOverlay() {
+                  try { imageView?.let { wm.removeView(it) } } catch (e: Exception) {}
+                  try { bar?.let { wm.removeView(it) } } catch (e: Exception) {}
+                  imageView = null
+                  imageParams = null
+                  bar = null
+                  barParams = null
+              }
+
+              private fun makeBtn(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+                  text = label
+                  textSize = 18f
+                  setTextColor(Color.WHITE)
+                  gravity = Gravity.CENTER
+                  setPadding(dp(12), dp(8), dp(12), dp(8))
+                  setOnClickListener { onClick() }
+              }
+
+              private fun addBar() {
+                  val b = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(4), dp(2), dp(4), dp(2))
+                      background = GradientDrawable().apply {
+                          setColor(0xCC222222.toInt())
+                          cornerRadius = dp(24).toFloat()
+                      }
+                  }
+
+                  val handle = makeBtn("⠿") {}
+                  val lock = makeBtn("🔒") { toggleLock() }
+                  val minus = makeBtn("−") { changeOpacity(-5) }
+                  val pct = TextView(this).apply {
+                      text = "$opacity%"
+                      textSize = 14f
+                      setTextColor(Color.WHITE)
+                      gravity = Gravity.CENTER
+                      minWidth = dp(44)
+                  }
+                  val plus = makeBtn("+") { changeOpacity(5) }
+                  val close = makeBtn("✕") { stopSelf() }
+
+                  lockBtn = lock
+                  pctText = pct
+                  listOf(handle, lock, minus, pct, plus, close).forEach { b.addView(it) }
+
+                  val wrap = WindowManager.LayoutParams.WRAP_CONTENT
+                  val bp = WindowManager.LayoutParams(
+                      wrap, wrap, overlayType(),
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  bp.gravity = Gravity.TOP or Gravity.START
+                  bp.x = dp(8)
+                  bp.y = dp(120)
+
+                  var startX = 0
+                  var startY = 0
+                  var touchX = 0f
+                  var touchY = 0f
+                  handle.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              startX = bp.x
+                              startY = bp.y
+                              touchX = e.rawX
+                              touchY = e.rawY
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              bp.x = startX + (e.rawX - touchX).toInt()
+                              bp.y = startY + (e.rawY - touchY).toInt()
+                              try { wm.updateViewLayout(b, bp) } catch (ex: Exception) {}
+                          }
+                      }
+                      true
+                  }
+
+                  wm.addView(b, bp)
+                  bar = b
+                  barParams = bp
+                  updateLockIcon()
+              }
+
+              private fun updateLockIcon() {
+                  lockBtn?.text = if (locked) "🔒" else "✋"
+              }
+
+              private fun toggleLock() {
+                  locked = !locked
+                  val p = imageParams ?: return
+                  val v = imageView ?: return
+                  p.flags = imageFlags(locked)
+                  try { wm.updateViewLayout(v, p) } catch (e: Exception) {}
+                  updateLockIcon()
+                  toast(if (locked) "Terkunci: sentuhan tembus ke Ibis Paint" else "Mode atur gambar: geser & zoom")
+              }
+
+              private fun changeOpacity(delta: Int) {
+                  setOpacity(opacity + delta)
+              }
+
+              fun setOpacity(percent: Int) {
+                  opacity = percent.coerceIn(0, 80)
+                  prefs.edit().putInt("opacity", opacity).apply()
+                  pctText?.text = "$opacity%"
+                  val p = imageParams ?: return
+                  val v = imageView ?: return
+                  p.alpha = opacity / 100f
+                  try { wm.updateViewLayout(v, p) } catch (e: Exception) {}
+              }
+          }
+          EOF
+
+      # ------------------------------------------------------------
+      # 5. Build APK
+      # ------------------------------------------------------------
+      - name: Build debug APK
+        working-directory: ibis-cheat
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: IbisCheat-APK
+          path: ibis-cheat/app/build/outputs/apk/debug/app-debug.apk
